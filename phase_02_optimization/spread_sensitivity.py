@@ -57,7 +57,7 @@ This diagnostic does NOT:
 
 Instead, for every closed trade:
 
-    risk_price = abs(entry_price - stop_loss)
+    risk_price = initial_risk (actual fill price to stop)
 
     cost_R = round_trip_cost / risk_price
 
@@ -193,9 +193,7 @@ def main() -> None:
     skipped = 0
 
     for trade in closed_trades:
-        risk_price = abs(
-            trade.entry_price - trade.stop_loss
-        )
+        risk_price = trade.initial_risk
 
         if risk_price <= 0:
             skipped += 1

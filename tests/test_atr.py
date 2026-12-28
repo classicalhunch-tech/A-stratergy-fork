@@ -49,7 +49,7 @@ def test_backtest_stop_atr_validation():
     with pytest.raises(ValueError):
         run_backtest(df, stop_atr_mult=-1)
     with pytest.raises(ValueError):
-        run_backtest(df, stop_atr_mult=0.25)  # needs market_on_close
+        run_backtest(df, fill_mode="touch", stop_atr_mult=0.25)  # needs market_on_close
 
 
 def test_wider_stop_never_shrinks_risk():

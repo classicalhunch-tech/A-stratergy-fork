@@ -34,7 +34,7 @@ def main():
 
     # --- Run the batch backtest reference ---
     backtest_df = df.set_index("timestamp")
-    backtest_result = run_backtest(backtest_df)
+    backtest_result = run_backtest(backtest_df, fill_mode="touch")
 
     backtest_triggers = sorted(
         (

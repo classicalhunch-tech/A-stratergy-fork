@@ -21,7 +21,7 @@ df_enriched = build_mtf_dataset_with_structure(
     df_slice, macro_swings_fn=find_swings, internal_swings_fn=find_swings, config=config
 )
 mtf_filter_fn = build_mtf_signal_filter(df_enriched, soft_internal_conflict=False)
-result_a = run_backtest(df_slice, mtf_filter_fn=mtf_filter_fn)
+result_a = run_backtest(df_slice, mtf_filter_fn=mtf_filter_fn, fill_mode="touch")
 
 trades_a = sorted(
     [(t.setup_time, t.entry_time, getattr(t.direction, "name", str(t.direction)), round(t.r_multiple, 4))

@@ -90,7 +90,12 @@ def test_backtest_structure_anchor_validation():
     with pytest.raises(ValueError):
         run_backtest(df, fill_mode="market_on_close", target_anchor="structure")
     with pytest.raises(ValueError):
-        run_backtest(df, target_anchor="structure", target_fn=lambda *a: None)
+        run_backtest(
+            df,
+            fill_mode="touch",
+            target_anchor="structure",
+            target_fn=lambda *a: None,
+        )
 
 
 def test_structure_trades_respect_min_rr():

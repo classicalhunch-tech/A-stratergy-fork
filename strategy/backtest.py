@@ -20,6 +20,7 @@ from strategy.signals import (
 
 from strategy.retest_engine import (
     advance_pending_signal,
+    PendingOutcome,
     PendingOutcomeType,
 )
 
@@ -176,6 +177,73 @@ def _entry_bar_exit(
         return "WIN", take_profit
 
     return None
+
+
+def _advance_resting_limit(
+    signal: TradeSignal,
+    setup_idx: int,
+    current_index: int,
+    current_time: pd.Timestamp,
+    current_open: float,
+    current_high: float,
+    current_low: float,
+    max_bars_to_retest: int,
+) -> Tuple[PendingOutcome, bool]:
+    """
+    Advance one resting limit order (strict_entry_fill=True) by one bar.
+
+    Returns (outcome, stopped_on_fill_bar). Unlike the retest engine:
+        - a bar that trades through both entry and stop fills the order
+          and stops it out, instead of discarding the setup;
+        - an earlier tap of the zone edge does not cancel the order.
+
+    A bar opening beyond the stop is booked at the planned entry, i.e. a
+    full -1R loss (conservative).
+    """
+
+    bars_elapsed = current_index - setup_idx
+
+    if bars_elapsed > max_bars_to_retest:
+        signal.status = SignalStatus.EXPIRED
+        return PendingOutcome(PendingOutcomeType.EXPIRED), False
+
+    entry = float(signal.entry_price)
+    stop = float(signal.stop_loss)
+
+    if signal.signal_type == SignalType.LONG:
+        filled = current_low <= entry + EPSILON
+        stopped = current_low <= stop + EPSILON
+        fill_price = min(entry, current_open)
+        opened_past_stop = current_open <= stop + EPSILON
+    elif signal.signal_type == SignalType.SHORT:
+        filled = current_high >= entry - EPSILON
+        stopped = current_high >= stop - EPSILON
+        fill_price = max(entry, current_open)
+        opened_past_stop = current_open >= stop - EPSILON
+    else:
+        signal.status = SignalStatus.INVALIDATED
+        return PendingOutcome(PendingOutcomeType.INVALIDATED), False
+
+    if not filled:
+        return PendingOutcome(PendingOutcomeType.STILL_PENDING), False
+
+    if opened_past_stop:
+        fill_price = entry
+
+    signal.status = SignalStatus.TRIGGERED
+    signal.triggered_at_bar = int(current_index)
+    signal.triggered_at_time = current_time
+    signal.bars_to_trigger = int(bars_elapsed)
+    signal.entry_price = float(fill_price)
+    signal.recalculate_risk_reward()
+
+    outcome = PendingOutcome(
+        outcome=PendingOutcomeType.TRIGGERED,
+        planned_entry=entry,
+        fill_price=float(fill_price),
+        initial_risk=abs(float(fill_price) - stop),
+    )
+    return outcome, stopped
 
 
 def _make_setup_key(
@@ -486,7 +554,7 @@ def run_backtest(
     slippage: float = 0.0,
     commission: float = 0.0,
     strict_entry_fill: bool = False,
-    fill_mode: str = "touch",
+    fill_mode: Optional[str] = None,
     target_anchor: str = "zone",
     target_fn: Optional[
         Callable[[SignalType, float, float, pd.Timestamp], Optional[float]]
@@ -495,8 +563,12 @@ def run_backtest(
 ) -> BacktestResult:
     """
     fill_mode:
-        "touch" (default) -- original behaviour (optionally combined
-            with strict_entry_fill).
+        None (default) -- "market_on_close", or "touch" when
+            strict_entry_fill=True.
+        "touch" -- OPTIMISTIC, comparison only: triggers on the zone edge
+            but books the fill at the zone midpoint, even when price
+            never traded there. With strict_entry_fill=True it becomes a
+            realistic limit order resting at the midpoint.
         "market_on_close" -- the signal triggers on zone-edge touch at
             bar t, and the market order fills at the OPEN of bar t+1.
             Mirrors what the live bot does (one fresh tick after a
@@ -542,6 +614,9 @@ def run_backtest(
         raise ValueError(
             "spread, slippage and commission must be >= 0"
         )
+
+    if fill_mode is None:
+        fill_mode = "touch" if strict_entry_fill else "market_on_close"
 
     if fill_mode not in {"touch", "market_on_close"}:
         raise ValueError(
@@ -813,18 +888,31 @@ def run_backtest(
 
         for signal, setup_idx in pending_signals:
 
-            outcome = advance_pending_signal(
-                signal=signal,
-                setup_idx=setup_idx,
-                current_index=i,
-                current_time=current_time,
-                current_open=current_open,
-                current_high=current_high,
-                current_low=current_low,
-                visible_zones=current_visible_zones,
-                max_bars_to_retest=max_bars_to_retest,
-                strict_entry_fill=strict_entry_fill,
-            )
+            stopped_on_fill_bar = False
+
+            if strict_entry_fill:
+                outcome, stopped_on_fill_bar = _advance_resting_limit(
+                    signal=signal,
+                    setup_idx=setup_idx,
+                    current_index=i,
+                    current_time=current_time,
+                    current_open=current_open,
+                    current_high=current_high,
+                    current_low=current_low,
+                    max_bars_to_retest=max_bars_to_retest,
+                )
+            else:
+                outcome = advance_pending_signal(
+                    signal=signal,
+                    setup_idx=setup_idx,
+                    current_index=i,
+                    current_time=current_time,
+                    current_open=current_open,
+                    current_high=current_high,
+                    current_low=current_low,
+                    visible_zones=current_visible_zones,
+                    max_bars_to_retest=max_bars_to_retest,
+                )
 
             if outcome.outcome == PendingOutcomeType.EXPIRED:
                 total_expired += 1
@@ -863,8 +951,19 @@ def run_backtest(
                 ),
             )
 
-            open_trades.append((trade, i))
             total_triggered += 1
+
+            if stopped_on_fill_bar:
+                _close_trade(
+                    trade=trade,
+                    exit_time=current_time,
+                    exit_price=trade.stop_loss,
+                    result_status="LOSS",
+                    round_trip_cost=round_trip_cost,
+                )
+                completed_trades.append(trade)
+            else:
+                open_trades.append((trade, i))
 
         pending_signals = still_pending
 

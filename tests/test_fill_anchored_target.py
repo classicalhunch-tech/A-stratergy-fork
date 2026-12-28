@@ -30,7 +30,7 @@ def test_target_anchor_validation():
     with pytest.raises(ValueError):
         run_backtest(df, target_anchor="nonsense")
     with pytest.raises(ValueError):
-        run_backtest(df, target_anchor="fill")  # needs market_on_close
+        run_backtest(df, fill_mode="touch", target_anchor="fill")  # needs market_on_close
 
 
 def test_zone_anchor_is_default_behaviour():

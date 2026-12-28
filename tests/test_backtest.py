@@ -340,6 +340,7 @@ class TestBacktestLongWinLifecycle(BacktestLifecycleTestCase):
         result = run_backtest(
             df,
             max_bars_to_retest=20,
+            fill_mode="touch",
         )
 
         self.assertEqual(result.total_signals_generated, 1)

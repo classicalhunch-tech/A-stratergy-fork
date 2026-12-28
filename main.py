@@ -66,8 +66,9 @@ Exit / fill options
 -------------------
 --reward-multiple, --fill-mode, --target-anchor, --strict-entry-fill
 and --stop-atr-mult are passed straight through to run_backtest().
-Defaults equal run_backtest()'s own defaults, so omitting them
-reproduces the previous results exactly.
+Defaults equal run_backtest()'s own defaults: entries fill at the next
+bar's open. Results saved before this default existed used
+--fill-mode touch, which books entries price may never have reached.
 
 --target-anchor structure uses the nearest CONFIRMED 15M swing as the
 target (see strategy/structure_targets.py). It needs --fill-mode
@@ -85,6 +86,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from typing import Optional
 
 import pandas as pd
 
@@ -285,7 +287,7 @@ def run_mtf_gated_backtest(
     commission: float = 0.0,
     gate_direction: bool = True,
     reward_multiple: float = 2.0,
-    fill_mode: str = "touch",
+    fill_mode: Optional[str] = None,
     target_anchor: str = "zone",
     strict_entry_fill: bool = False,
     target_fn=None,
@@ -510,10 +512,11 @@ def main():
     parser.add_argument(
         "--fill-mode",
         choices=["touch", "market_on_close"],
-        default="touch",
+        default=None,
         help=(
-            "touch (default): fill on zone-edge touch. "
-            "market_on_close: trigger on touch, fill at the next bar's open."
+            "market_on_close (default): trigger on touch, fill at the next bar's open. "
+            "touch: optimistic, books the zone midpoint even if price never "
+            "traded there; for comparison only."
         ),
     )
 
@@ -566,6 +569,9 @@ def main():
     )
 
     args = parser.parse_args()
+
+    if args.fill_mode is None:
+        args.fill_mode = "touch" if args.strict_entry_fill else "market_on_close"
 
     # Fail fast, before the expensive MTF build.
     if args.target_anchor != "zone" and args.fill_mode != "market_on_close":
