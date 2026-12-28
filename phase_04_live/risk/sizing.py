@@ -16,8 +16,9 @@ Rules:
     - The MT5 readers raise RuntimeError when MT5 gives no answer.
 
 dollar_risk is lots x contract_size x event.initial_risk, i.e. it is based
-on the strategy's expected fill. The real risk can differ by the price
-drift that OrderManagerConfig.max_deviation_points allows.
+on the trigger candle's close. The order manager limits how far the live
+entry may move from it (max_deviation_points) and how much the real risk
+may outgrow it (max_risk_growth).
 """
 
 from __future__ import annotations

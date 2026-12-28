@@ -34,6 +34,7 @@ from phase_04_live.orders.order_manager import (
     OrderRequest,
     OrderResult,
     place_order_for_signal,
+    price_to_points,
 )
 from phase_04_live.risk.sizing import (
     PositionSizeResult,
@@ -61,7 +62,7 @@ def make_event(
     *,
     signal,
     fill_price: float = 1.10000,
-    initial_risk: float = 0.00100,
+    initial_risk: float = 0.01000,
     setup_bar_index: int = 5,
     trigger_bar_index: int = 6,
 ) -> AdapterSignalEvent:
@@ -304,6 +305,38 @@ class TestPriceStaleness(OrderManagerTestCase):
         self.assertIsNone(result.request)
         self.assertIn("drifted", result.reason)
         mock_send.assert_not_called()
+
+
+class TestRiskGrowth(OrderManagerTestCase):
+    """The live price must not make the trade much riskier than it was sized."""
+
+    @patch(f"{ORDER_MANAGER_MODULE}.mt5.symbol_info_tick")
+    def test_rejected_when_real_stop_distance_outgrows_sized_risk(self, mock_tick):
+        # Sized for 0.00010 of risk; the ask sits 0.00030 above the stop.
+        event = make_event(
+            signal=make_signal(stop_loss=1.09990, take_profit=1.10200),
+            initial_risk=0.00010,
+        )
+        mock_tick.return_value = make_tick(bid=1.10000, ask=1.10020)
+
+        result = place_order_for_signal(
+            event, self.long_sizing, self.specs, self.config
+        )
+
+        self.assertFalse(result.accepted)
+        self.assertIn("sized for", result.reason)
+
+
+class TestDriftPointsForPrice(unittest.TestCase):
+    """One dollar of drift is one dollar however the broker quotes gold."""
+
+    def test_same_price_distance_for_two_and_three_digit_quotes(self):
+        self.assertEqual(price_to_points(1.0, 0.01), 100)
+        self.assertEqual(price_to_points(1.0, 0.001), 1000)
+
+    def test_invalid_point_is_refused(self):
+        with self.assertRaises(ValueError):
+            price_to_points(1.0, 0.0)
 
 
 class TestStopAndTargetValidation(OrderManagerTestCase):

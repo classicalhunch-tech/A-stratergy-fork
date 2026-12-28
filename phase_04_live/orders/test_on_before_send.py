@@ -53,6 +53,7 @@ def _fake_compatibility_report(symbol="EURUSD"):
 def _fake_event_sizing_specs():
     event = MagicMock()
     event.fill_price = 100.0
+    event.initial_risk = 5.0
     event.signal.stop_loss = 95.0
     event.signal.take_profit = 110.0
 

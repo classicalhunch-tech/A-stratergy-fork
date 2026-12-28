@@ -7,6 +7,10 @@ on the same CSV, to check whether the adapter's lack of a
 update_mitigation() call causes it to trigger signals off zones that
 the batch backtest would have excluded as already mitigated.
 
+Triggers are compared by candle and direction. Entry prices differ by
+design (touch mode books the zone midpoint, the adapter reports the
+close), and the adapter drops triggers that closed past their target.
+
 Does not modify either implementation.
 
 Usage:
@@ -38,14 +42,14 @@ def main():
 
     backtest_triggers = sorted(
         (
-            round(t.fill_price, 8),
-            round(t.initial_risk, 8),
+            t.entry_time,
+            t.direction.value,
         )
         for t in backtest_result.trades
     )
 
     # --- Run the streaming adapter ---
-    adapter = StrategyAdapter()
+    adapter = StrategyAdapter(mtf_enabled=False)  # run_backtest() above has no MTF filter
     adapter_triggers = []
 
     for _, row in df.iterrows():
@@ -59,7 +63,7 @@ def main():
         events = adapter.on_candle(candle)
         for e in events:
             adapter_triggers.append(
-                (round(e.fill_price, 8), round(e.initial_risk, 8))
+                (e.signal.triggered_at_time, e.signal.signal_type.value)
             )
 
     adapter_triggers_sorted = sorted(adapter_triggers)

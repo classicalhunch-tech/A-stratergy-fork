@@ -119,7 +119,7 @@ from phase_04_live.execution.idempotency import (
 from phase_04_live.execution.position_risk import record_risk_for_accepted_order
 from phase_04_live.market.live_source import LiveMarketSource
 from phase_04_live.notifications.engine import Phase4NotificationEngine
-from phase_04_live.orders.order_manager import OrderManagerConfig
+from phase_04_live.orders.order_manager import OrderManagerConfig, price_to_points
 from phase_04_live.persistence.store import Phase4Persistence
 from phase_04_live.recovery.restart import restart
 from phase_04_live.risk.config_file import apply_config_file
@@ -152,6 +152,12 @@ WARMUP_BARS = 3000
 # Print a status line every N live candles (12 x M5 = 1 hour) so a quiet
 # loop can be told apart from a stuck one.
 HEARTBEAT_EVERY = 12
+
+# How far the live price may be from the trigger candle's close, in PRICE
+# units ($1.00 on gold, spread included). In the gold development data the
+# next open was within 0.35 of the close 99% of the time; the rest is room
+# for the spread and the polling delay.
+MAX_ENTRY_DRIFT_PRICE = 1.0
 
 # Safety: --live is refused unless the connected MT5 account is a DEMO
 # account. Change this only as a deliberate, reviewed decision.
@@ -319,12 +325,6 @@ def run_live_loop(
 
     adapter = StrategyAdapter()
 
-    order_config = OrderManagerConfig(
-        dry_run=dry_run,
-    )
-
-    order_config.validate()
-
     live_risk_config = LiveRiskConfig()
 
     # ================================================================
@@ -353,6 +353,13 @@ def run_live_loop(
     )
 
     specs = get_symbol_trading_specs(symbol)
+
+    order_config = OrderManagerConfig(
+        dry_run=dry_run,
+        max_deviation_points=price_to_points(MAX_ENTRY_DRIFT_PRICE, specs.point),
+    )
+
+    order_config.validate()
 
     print(
         f"[startup] symbol={symbol} "

@@ -35,6 +35,7 @@ DESIGN NOTES
        _visible_liquidity_levels
        _current_structure_breaks
        _make_setup_key
+       _market_fill_is_valid
 
 2. Swing detection, structure, zones, and liquidity are incremental.
 
@@ -62,6 +63,12 @@ verbatim to strategy/retest_engine.advance_pending_signal.
     False -- original rule: triggers on zone-edge touch.
     True  -- limit-order realism: triggers only when price trades
              through the signal's entry price.
+
+In both cases the reported entry is the trigger candle's CLOSE, because
+paper and live orders are market orders sent after that candle closes.
+This matches run_backtest()'s default (fill at the next bar's open).
+Triggers whose close is already beyond the target or stop are dropped,
+as the backtest does.
 """
 
 
@@ -98,6 +105,7 @@ from strategy.backtest import (
     _visible_liquidity_levels,
     _current_structure_breaks,
     _make_setup_key,
+    _market_fill_is_valid,
 )
 
 from strategy.mtf_structure import build_mtf_dataset_with_structure
@@ -110,6 +118,10 @@ class AdapterSignalEvent:
     """
     Phase 3 event emitted when an existing strategy signal
     becomes TRIGGERED on the current candle.
+
+    fill_price is the close of the trigger candle: the last known price
+    when a market order can actually be sent. signal.entry_price equals
+    it, and initial_risk is its distance to the stop.
     """
 
     signal: TradeSignal
@@ -283,6 +295,7 @@ class StrategyAdapter:
             current_open=current_open,
             current_high=current_high,
             current_low=current_low,
+            current_close=float(df.iloc[current_index]["close"]),
             visible_zones=current_visible_zones,
             triggered_events=triggered_events,
         )
@@ -547,6 +560,7 @@ class StrategyAdapter:
         current_open: float,
         current_high: float,
         current_low: float,
+        current_close: float,
         visible_zones,
         triggered_events: List[AdapterSignalEvent],
     ) -> None:
@@ -584,23 +598,26 @@ class StrategyAdapter:
 
             if outcome.outcome == PendingOutcomeType.TRIGGERED:
 
-                if (
-                    outcome.fill_price is None
-                    or outcome.initial_risk is None
+                if not _market_fill_is_valid(
+                    signal.signal_type,
+                    current_close,
+                    float(signal.stop_loss),
+                    float(signal.take_profit),
                 ):
-                    self._errors.append(
-                        f"{current_index}: triggered signal "
-                        f"returned incomplete execution data"
-                    )
                     continue
+
+                signal.entry_price = current_close
+                signal.recalculate_risk_reward()
 
                 triggered_events.append(
                     AdapterSignalEvent(
                         signal=signal,
                         setup_bar_index=setup_index,
                         trigger_bar_index=current_index,
-                        fill_price=float(outcome.fill_price),
-                        initial_risk=float(outcome.initial_risk),
+                        fill_price=current_close,
+                        initial_risk=abs(
+                            current_close - float(signal.stop_loss)
+                        ),
                     )
                 )
 

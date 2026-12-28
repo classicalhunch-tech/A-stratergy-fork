@@ -6,10 +6,8 @@ MT5 market-order request and, optionally, sends it.
 
 IMPORTANT -- WHY THIS DOES NOT USE event.fill_price AS THE ORDER PRICE:
 
-AdapterSignalEvent.fill_price is a SIMULATED fill computed by
-strategy/retest_engine.py from the closed candle the strategy just
-processed. It is the same fill_price used by backtest.py for R-multiple
-calculations.
+AdapterSignalEvent.fill_price is the close of the candle that triggered
+the signal, i.e. the last price known when the strategy decided.
 
 By the time a live cycle reaches this module, real market price may have
 moved.
@@ -150,6 +148,11 @@ class OrderManagerConfig:
     # This is an execution safety guard, not a strategy condition.
     max_spread_points: int = 500
 
+    # Reject when the real distance from the live price to the stop is more
+    # than this fraction larger than the risk the position was sized for
+    # (0.5 = 50%). Matters when the signal price is very close to the stop.
+    max_risk_growth: float = 0.5
+
     comment: str = "phase4-live"
 
     # Safety boundary:
@@ -196,6 +199,16 @@ class OrderManagerConfig:
             raise ValueError(
                 "max_spread_points must be a non-negative int, "
                 f"got {self.max_spread_points!r}"
+            )
+
+        if (
+            isinstance(self.max_risk_growth, bool)
+            or not isinstance(self.max_risk_growth, (int, float))
+            or not 0 <= self.max_risk_growth < float("inf")
+        ):
+            raise ValueError(
+                "max_risk_growth must be a finite number >= 0, "
+                f"got {self.max_risk_growth!r}"
             )
 
         if not self.comment or not self.comment.strip():
@@ -378,6 +391,41 @@ def _get_execution_tick(
 # ---------------------------------------------------------------------------
 # Staleness check
 # ---------------------------------------------------------------------------
+
+def price_to_points(price_distance: float, point: float) -> int:
+    """
+    Convert a price distance to broker points, so a limit set in price
+    units means the same on 2-digit and 3-digit gold quotes.
+    """
+
+    if point <= 0:
+        raise ValueError(f"point must be > 0, got {point}")
+
+    return round(price_distance / point)
+
+
+def _check_risk_growth(
+    event: AdapterSignalEvent,
+    current_price: float,
+    config: OrderManagerConfig,
+) -> Optional[str]:
+    """
+    Return a rejection reason if entering at current_price would risk much
+    more than the stop distance the position was sized for, else None.
+    """
+
+    sized_risk = float(event.initial_risk)
+    real_risk = abs(current_price - float(event.signal.stop_loss))
+
+    if real_risk > sized_risk * (1.0 + config.max_risk_growth):
+        return (
+            f"Stop is {real_risk:.5f} from the live price but the position "
+            f"was sized for {sized_risk:.5f}, exceeding "
+            f"max_risk_growth={config.max_risk_growth}."
+        )
+
+    return None
+
 
 def _check_price_staleness(
     event: AdapterSignalEvent,
@@ -708,6 +756,22 @@ def place_order_for_signal(
             retcode=None,
             ticket=None,
             reason=stop_target_reason,
+        )
+
+    # ------------------------------------------------------------------
+    # 2b. Real risk versus sized risk gate
+    # ------------------------------------------------------------------
+
+    risk_growth_reason = _check_risk_growth(event, current_price, config)
+
+    if risk_growth_reason is not None:
+        return OrderResult(
+            accepted=False,
+            dry_run=config.dry_run,
+            request=None,
+            retcode=None,
+            ticket=None,
+            reason=risk_growth_reason,
         )
 
     # ------------------------------------------------------------------
